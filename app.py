@@ -223,19 +223,7 @@ elif page == "👑 صفحة المالك (الأدمن)":
                 del_p = st.selectbox("حذف صنف واحد من الفاتورة:", ["---"] + ir['المنتج'].tolist())
                 if del_p != "---" and st.button("❌ حذف هذا الصنف وإرجاعه للمخزن"):
                     row_to_del = ir[ir['المنتج'] == del_p].iloc[0]
-                    if del_p in df[name_col].values:
-                        idx = df[df[name_col] == del_p].index[0]
-                        df.at[idx, qty_col] += int(row_to_del['الكمية'])
-                        save_inventory(update_totals(df))
-                    save_sales(sdf.drop(row_to_del.name))
-                    st.success("تم حذف الصنف وإرجاع كميته للمخزن!"); st.rerun()
-            st.write("---")
-            if st.button("🚨 إلغاء وحذف الفاتورة بالكامل (وإرجاع كل بضاعتها للمخزن)", type="primary"):
-                for _, r_del in ir.iterrows():
-                    if r_del['المنتج'] in df[name_col].values:
-                        idx = df[df[name_col] == r_del['المنتج']].index[0]
-                        df.at[idx, qty_col] += int(r_del['الكمية'])
-save_inventory(update_totals(df))
+                    save_inventory(update_totals(df))
                     save_sales(sdf[sdf['رقم_الفاتورة'] != sel_inv])
                     st.success(f"تم إلغاء الفاتورة #{sel_inv} وإرجاع جميع الأصناف للمخزون!"); st.rerun()
         with tt:
