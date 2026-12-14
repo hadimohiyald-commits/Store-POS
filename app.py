@@ -14,10 +14,10 @@ if st.session_state.role is None:
     st.write("الرجاء إدخال الرمز السري للمتابعة:")
     pin = st.text_input("الرمز السري:", type="password")
     if st.button("دخول", type="primary"):
-        if pin == "1111":
+        if pin == "2020":
             st.session_state.role = "cashier"
             st.rerun()
-        elif pin == "1234":
+        elif pin == "2006":
             st.session_state.role = "admin"
             st.rerun()
         else:
