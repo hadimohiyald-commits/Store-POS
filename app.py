@@ -1,59 +1,67 @@
 import streamlit as st
 import pandas as pd
 from datetime import datetime
-import os
+import gspread
+from google.oauth2.service_account import Credentials
 
-st.set_page_config(page_title="نظام الكاشير والإدارة المتكامل", layout="wide")
+st.set_page_config(page_title="نظام الكاشير والإدارة السحابي", layout="wide")
 
-INVENTORY_FILE = "STORE_INVENTORY.csv"
-SALES_FILE = "SALES_LOG.csv"
+if 'role' not in st.session_state:
+    st.session_state.role = None
+
+if st.session_state.role is None:
+    st.title("🔒 نظام إدارة المحل — تسجيل الدخول")
+    st.write("الرجاء إدخال الرمز السري للمتابعة:")
+    pin = st.text_input("الرمز السري:", type="password")
+    if st.button("دخول", type="primary"):
+        if pin == "1111":
+            st.session_state.role = "cashier"
+            st.rerun()
+        elif pin == "1234":
+            st.session_state.role = "admin"
+            st.rerun()
+        else:
+            st.error("❌ الرمز السري غير صحيح!")
+    st.stop()
+
+@st.cache_resource
+def get_sheets():
+    scopes = ["https://googleapis.com", "https://googleapis.com"]
+    creds = Credentials.from_service_account_info(st.secrets["gcp_service_account"], scopes=scopes)
+    client = gspread.authorize(creds)
+    workbook = client.open("Store_Database")
+    return workbook.worksheet("Inventory"), workbook.worksheet("Sales")
+
+inv_sheet, sales_sheet = get_sheets()
 
 def load_inventory():
-    df = pd.read_csv(INVENTORY_FILE, sep=None, engine='python')
-    df.columns = df.columns.str.strip()
-    df = df.loc[:, ~df.columns.str.contains('^Unnamed')]
-    cols_to_drop = [c for c in df.columns if 'النهائي' in c]
-    return df.drop(columns=cols_to_drop, errors='ignore')
+    return pd.DataFrame(inv_sheet.get_all_records())
 
 def save_inventory(df):
-    df.to_csv(INVENTORY_FILE, sep=';', index=False, encoding='utf-8-sig')
+    inv_sheet.clear()
+    inv_sheet.update([df.columns.values.tolist()] + df.fillna(0).values.tolist())
 
 def load_sales():
-    if os.path.exists(SALES_FILE):
-        sdf = pd.read_csv(SALES_FILE, sep=';')
-        if 'رقم_الفاتورة' not in sdf.columns and 'التاريخ' in sdf.columns:
-            sdf['رقم_الفاتورة'] = 1000
-            sdf['اليوم'] = sdf['التاريخ'].astype(str).str.split(' ').str[0]
-            sdf['الوقت'] = sdf['التاريخ'].astype(str).str.split(' ').str[1]
-            sdf = sdf.drop(columns=['التاريخ'])
-        return sdf
-    return pd.DataFrame(columns=["رقم_الفاتورة", "اليوم", "الوقت", "المنتج", "الكمية", "سعر_البيع", "المجموع", "الربح"])
+    data = sales_sheet.get_all_records()
+    if not data:
+        return pd.DataFrame(columns=["رقم_الفاتورة", "اليوم", "الوقت", "المنتج", "الكمية", "سعر_البيع", "المجموع", "الربح"])
+    return pd.DataFrame(data)
 
 def save_sales(sdf):
-    sdf.to_csv(SALES_FILE, sep=';', index=False, encoding='utf-8-sig')
+    sales_sheet.clear()
+    sales_sheet.update([sdf.columns.values.tolist()] + sdf.fillna("").values.tolist())
 
 def get_next_invoice_id():
     sdf = load_sales()
-    if not sdf.empty:
-        return int(sdf['رقم_الفاتورة'].max()) + 1
+    if not sdf.empty and 'رقم_الفاتورة' in sdf.columns:
+        return int(pd.to_numeric(sdf['رقم_الفاتورة'], errors='coerce').max()) + 1
     return 1001
 
 def log_sale(items_list):
     now = datetime.now()
     inv_id = get_next_invoice_id()
-    records = [{
-        "رقم_الفاتورة": inv_id,
-        "اليوم": now.strftime("%Y-%m-%d"),
-        "الوقت": now.strftime("%H:%M:%S"),
-        "المنتج": item['name'],
-        "الكمية": item['qty'],
-        "سعر_البيع": item['price'],
-        "المجموع": item['total'],
-        "الربح": item['profit']
-    } for item in items_list]
-    sdf = load_sales()
-    updated_df = pd.concat([sdf, pd.DataFrame(records)], ignore_index=True)
-    save_sales(updated_df)
+    rows = [[inv_id, now.strftime("%Y-%m-%d"), now.strftime("%H:%M:%S"), it['name'], it['qty'], it['price'], it['total'], it['profit']] for it in items_list]
+    sales_sheet.append_rows(rows)
     return inv_id
 
 df = load_inventory()
@@ -62,21 +70,23 @@ for c in [qty_col, orig_qty_col]: df[c] = pd.to_numeric(df[c], errors='coerce').
 for c in [wholesale_col, retail_col]: df[c] = pd.to_numeric(df[c], errors='coerce').fillna(0.0)
 
 def update_totals(dataframe):
-    if len(dataframe.columns) > 5:
-        dataframe[dataframe.columns[5]] = dataframe[qty_col] * dataframe[wholesale_col]
-    if len(dataframe.columns) > 6:
-        dataframe[dataframe.columns[6]] = dataframe[qty_col] * dataframe[retail_col]
+    if len(dataframe.columns) > 5: dataframe[dataframe.columns[5]] = dataframe[qty_col] * dataframe[wholesale_col]
+    if len(dataframe.columns) > 6: dataframe[dataframe.columns[6]] = dataframe[qty_col] * dataframe[retail_col]
     return dataframe
 
 if 'cart' not in st.session_state: st.session_state.cart = []
 
 st.sidebar.title("🧭 القائمة الرئيسية")
-page = st.sidebar.radio("اختر الصفحة:", [
-    "🛒 شاشة الكاشير (البيع)",
-    "➕ إضافة وتعديل البضاعة",
-    "📦 المخزون والنواقص",
-    "👑 صفحة المالك (الأدمن)"
-])
+if st.sidebar.button("🚪 تسجيل الخروج"):
+    st.session_state.role = None
+    st.rerun()
+
+if st.session_state.role == "cashier":
+    st.sidebar.info("الصلاحية: كاشير")
+    page = "🛒 شاشة الكاشير (البيع)"
+else:
+    st.sidebar.success("الصلاحية: مالك (أدمن)")
+    page = st.sidebar.radio("اختر الصفحة:", ["🛒 شاشة الكاشير (البيع)", "➕ إضافة وتعديل البضاعة", "📦 المخزون والنواقص", "👑 صفحة المالك (الأدمن)"])
 if page == "🛒 شاشة الكاشير (البيع)":
     st.title("🛒 نظام الكاشير ونقاط البيع")
     col1, col2 = st.columns([1.1, 1.3])
@@ -118,7 +128,7 @@ if page == "🛒 شاشة الكاشير (البيع)":
                     df.at[idx, qty_col] = max(0, df.at[idx, qty_col] - it['qty'])
                 df = update_totals(df); save_inventory(df)
                 inv_num = log_sale(st.session_state.cart); st.session_state.cart = []
-                st.success(f"تم تسجيل الفاتورة (#{inv_num})!"); st.rerun()
+                st.success(f"تم تسجيل الفاتورة (#{inv_num}) وحفظها بالسحابة!"); st.rerun()
             if c2.button("🗑️ إفراغ السلة", use_container_width=True):
                 st.session_state.cart = []; st.rerun()
         else:
@@ -154,12 +164,10 @@ elif page == "➕ إضافة وتعديل البضاعة":
             df.at[idx, wholesale_col], df.at[idx, retail_col] = nw, nr_p
             df = update_totals(df); save_inventory(df); st.success(f"تم تحديث ({ex})!"); st.rerun()
     with t3:
-        st.info("💡 اضغط مرتين على أي خلية لتعديلها، أو حدد السطر من اليسار واضغط Delete لحذفه، ثم اضغط حفظ التعديلات.")
+        st.info("💡 اضغط مرتين على أي خلية لتعديلها، أو حدد السطر واضغط Delete لحذفه، ثم اضغط حفظ التعديلات.")
         edited_inv = st.data_editor(df, num_rows="dynamic", use_container_width=True, key="inv_editor")
         if st.button("💾 حفظ جميع التعديلات على الجدول", type="primary"):
-            edited_inv = update_totals(edited_inv)
-            save_inventory(edited_inv)
-            st.success("تم حفظ كافة التعديلات على البضاعة بنجاح!"); st.rerun()
+            save_inventory(update_totals(edited_inv)); st.success("تم حفظ التعديلات!"); st.rerun()
 
 elif page == "📦 المخزون والنواقص":
     st.title("📦 إدارة المخزون والنواقص")
@@ -171,71 +179,68 @@ elif page == "📦 المخزون والنواقص":
 
 elif page == "👑 صفحة المالك (الأدمن)":
     st.title("👑 لوحة تحكم المالك وإدارة الفواتير")
-    pwd = st.text_input("أدخل رمز المالك (1234):", type="password")
-    if pwd == "1234":
-        tw, tr = (df[qty_col] * df[wholesale_col]).sum(), (df[qty_col] * df[retail_col]).sum()
-        m1, m2, m3 = st.columns(3)
-        m1.metric("رأس مال البضاعة (جملة)", f"{tw:,.1f} ₪"); m2.metric("قيمة البضاعة (مفرق)", f"{tr:,.1f} ₪"); m3.metric("صافي الربح المتوقع", f"{tr - tw:,.1f} ₪")
-        st.divider()
-        sdf = load_sales()
-        if not sdf.empty:
-            td, ti, tt = st.tabs(["📅 إحصائيات كل يوم لحال", "🧾 إدارة الفواتير (تعديل/حذف)", "🏆 أكثر الأصناف مبيعاً"])
-            with td:
-                ds = sdf.groupby('اليوم').agg(عدد_الفواتير=('رقم_الفاتورة', 'nunique'), القطع_المباعة=('الكمية', 'sum'), إجمالي_المبيعات=('المجموع', 'sum'), صافي_الربح=('الربح', 'sum')).reset_index().sort_values(by='اليوم', ascending=False)
-                st.dataframe(ds, use_container_width=True)
-                sday = st.selectbox("اختر يوماً لعرض تفاصيله:", ds['اليوم'].tolist())
-                dd = sdf[sdf['اليوم'] == sday]
-                d1, d2, d3 = st.columns(3)
-                d1.metric(f"مبيعات ({sday})", f"{dd['المجموع'].sum():,.1f} ₪"); d2.metric(f"أرباح ({sday})", f"{dd['الربح'].sum():,.1f} ₪"); d3.metric("عدد الفواتير", f"{dd['رقم_الفاتورة'].nunique()}")
-                st.dataframe(dd.groupby('المنتج').agg(الكمية=('الكمية', 'sum'), الإجمالي=('المجموع', 'sum'), الربح=('الربح', 'sum')).reset_index(), use_container_width=True)
-            with ti:
-                st.subheader("🧾 تعديل أو حذف الفواتير السابقة")
-                all_ids = sorted(sdf['رقم_الفاتورة'].unique().tolist(), reverse=True)
-                sel_inv = st.selectbox("اختر رقم الفاتورة للتحكم بها:", all_ids)
-                ir = sdf[sdf['رقم_الفاتورة'] == sel_inv]
-                st.write(f"📅 **التاريخ:** {ir['اليوم'].iloc[0]} ({ir['الوقت'].iloc[0]}) | 💵 **الإجمالي:** {ir['المجموع'].sum()} ₪ | 📈 **الربح:** {ir['الربح'].sum()} ₪")
-                st.table(ir[['المنتج', 'الكمية', 'سعر_البيع', 'المجموع', 'الربح']])
-                col_a, col_b = st.columns(2)
-                with col_a:
-                    st.write("**➕ إضافة صنف منسي لهذه الفاتورة:**")
-                    add_p = st.selectbox("اختر الصنف:", df[name_col].dropna().tolist(), key="add_inv_p")
-                    add_q = st.number_input("الكمية:", min_value=1, value=1, key="add_inv_q")
-                    if st.button("إضافة للفاتورة وخصم من المخزن"):
-                        p_row = df[df[name_col] == add_p].iloc[0]
-                        if int(p_row[qty_col]) >= add_q:
-                            rp, wp = float(p_row[retail_col]), float(p_row[wholesale_col])
-                            new_line = pd.DataFrame([{"رقم_الفاتورة": sel_inv, "اليوم": ir['اليوم'].iloc[0], "الوقت": ir['الوقت'].iloc[0], "المنتج": add_p, "الكمية": add_q, "سعر_البيع": rp, "المجموع": add_q*rp, "الربح": add_q*(rp-wp)}])
-                            save_sales(pd.concat([sdf, new_line], ignore_index=True))
-                            idx = df[df[name_col] == add_p].index[0]
-                            df.at[idx, qty_col] -= add_q
-                            save_inventory(update_totals(df))
-                            st.success("تمت إضافة الصنف للفاتورة وتحديث المخزن!"); st.rerun()
-                        else:
-                            st.error("الكمية غير متوفرة بالمخزن!")
-                with col_b:
-                    st.write("**🗑️ حذف صنف أو إلغاء الفاتورة بالكامل:**")
-                    del_p = st.selectbox("حذف صنف واحد من الفاتورة:", ["---"] + ir['المنتج'].tolist())
-                    if del_p != "---" and st.button("❌ حذف هذا الصنف وإرجاعه للمخزن"):
-                        row_to_del = ir[ir['المنتج'] == del_p].iloc[0]
-                        if del_p in df[name_col].values:
-                            idx = df[df[name_col] == del_p].index[0]
-                            df.at[idx, qty_col] += int(row_to_del['الكمية'])
-                            save_inventory(update_totals(df))
-                        save_sales(sdf.drop(row_to_del.name))
-                        st.success("تم حذف الصنف وإرجاع كميته للمخزن!"); st.rerun()
-                    if st.button("🚨 إلغاء وحذف الفاتورة بالكامل (وإرجاع كل بضاعتها للمخزن)", type="primary"):
-                        for _, r_del in ir.iterrows():
-                            if r_del['المنتج'] in df[name_col].values:
-                                idx = df[df[name_col] == r_del['المنتج']].index[0]
-                                df.at[idx, qty_col] += int(r_del['الكمية'])
+    tw, tr = (df[qty_col] * df[wholesale_col]).sum(), (df[qty_col] * df[retail_col]).sum()
+    m1, m2, m3 = st.columns(3)
+    m1.metric("رأس مال البضاعة (جملة)", f"{tw:,.1f} ₪"); m2.metric("قيمة البضاعة (مفرق)", f"{tr:,.1f} ₪"); m3.metric("صافي الربح المتوقع", f"{tr - tw:,.1f} ₪")
+    st.divider()
+    sdf = load_sales()
+    if not sdf.empty:
+        td, ti, tt = st.tabs(["📅 إحصائيات كل يوم لحال", "🧾 إدارة الفواتير (تعديل/حذف)", "🏆 أكثر الأصناف مبيعاً"])
+        with td:
+            ds = sdf.groupby('اليوم').agg(عدد_الفواتير=('رقم_الفاتورة', 'nunique'), القطع_المباعة=('الكمية', 'sum'), إجمالي_المبيعات=('المجموع', 'sum'), صافي_الربح=('الربح', 'sum')).reset_index().sort_values(by='اليوم', ascending=False)
+            st.dataframe(ds, use_container_width=True)
+            sday = st.selectbox("اختر يوماً لعرض تفاصيله:", ds['اليوم'].tolist())
+            dd = sdf[sdf['اليوم'] == sday]
+            d1, d2, d3 = st.columns(3)
+            d1.metric(f"مبيعات ({sday})", f"{dd['المجموع'].sum():,.1f} ₪"); d2.metric(f"أرباح ({sday})", f"{dd['الربح'].sum():,.1f} ₪"); d3.metric("عدد الفواتير", f"{dd['رقم_الفاتورة'].nunique()}")
+            st.dataframe(dd.groupby('المنتج').agg(الكمية=('الكمية', 'sum'), الإجمالي=('المجموع', 'sum'), الربح=('الربح', 'sum')).reset_index(), use_container_width=True)
+        with ti:
+            st.subheader("🧾 تعديل أو حذف الفواتير السابقة")
+            all_ids = sorted(sdf['رقم_الفاتورة'].unique().tolist(), reverse=True)
+            sel_inv = st.selectbox("اختر رقم الفاتورة للتحكم بها:", all_ids)
+            ir = sdf[sdf['رقم_الفاتورة'] == sel_inv]
+            st.write(f"📅 **التاريخ:** {ir['اليوم'].iloc[0]} ({ir['الوقت'].iloc[0]}) | 💵 **الإجمالي:** {ir['المجموع'].sum()} ₪ | 📈 **الربح:** {ir['الربح'].sum()} ₪")
+            st.table(ir[['المنتج', 'الكمية', 'سعر_البيع', 'المجموع', 'الربح']])
+            col_a, col_b = st.columns(2)
+            with col_a:
+                st.write("**➕ إضافة صنف منسي لهذه الفاتورة:**")
+                add_p = st.selectbox("اختر الصنف:", df[name_col].dropna().tolist(), key="add_inv_p")
+                add_q = st.number_input("الكمية:", min_value=1, value=1, key="add_inv_q")
+                if st.button("إضافة للفاتورة وخصم من المخزن"):
+                    p_row = df[df[name_col] == add_p].iloc[0]
+                    if int(p_row[qty_col]) >= add_q:
+                        rp, wp = float(p_row[retail_col]), float(p_row[wholesale_col])
+                        new_line = pd.DataFrame([{"رقم_الفاتورة": sel_inv, "اليوم": ir['اليوم'].iloc[0], "الوقت": ir['الوقت'].iloc[0], "المنتج": add_p, "الكمية": add_q, "سعر_البيع": rp, "المجموع": add_q*rp, "الربح": add_q*(rp-wp)}])
+                        save_sales(pd.concat([sdf, new_line], ignore_index=True))
+                        idx = df[df[name_col] == add_p].index[0]
+                        df.at[idx, qty_col] -= add_q
                         save_inventory(update_totals(df))
-                        save_sales(sdf[sdf['رقم_الفاتورة'] != sel_inv])
-                        st.success(f"تم إلغاء الفاتورة #{sel_inv} وإرجاع جميع الأصناف للمخزون!"); st.rerun()
-            with tt:
-                tp = sdf.groupby('المنتج').agg(القطع=('الكمية', 'sum'), الدخل=('المجموع', 'sum'), الربح=('الربح', 'sum')).reset_index().sort_values(by='القطع', ascending=False)
-                st.bar_chart(tp.set_index('المنتج')['القطع'].head(10))
-                st.dataframe(tp, use_container_width=True)
-        else:
-            st.info("لا توجد مبيعات مسجلة بعد.")
-    elif pwd != "":
-        st.error("الرمز غير صحيح!")
+                        st.success("تمت إضافة الصنف للفاتورة وتحديث المخزن!"); st.rerun()
+                    else:
+                        st.error("الكمية غير متوفرة بالمخزن!")
+            with col_b:
+                st.write("**🗑️ حذف صنف أو إلغاء الفاتورة بالكامل:**")
+                del_p = st.selectbox("حذف صنف واحد من الفاتورة:", ["---"] + ir['المنتج'].tolist())
+                if del_p != "---" and st.button("❌ حذف هذا الصنف وإرجاعه للمخزن"):
+                    row_to_del = ir[ir['المنتج'] == del_p].iloc[0]
+                    if del_p in df[name_col].values:
+                        idx = df[df[name_col] == del_p].index[0]
+                        df.at[idx, qty_col] += int(row_to_del['الكمية'])
+                        save_inventory(update_totals(df))
+                    save_sales(sdf.drop(row_to_del.name))
+                    st.success("تم حذف الصنف وإرجاع كميته للمخزن!"); st.rerun()
+            st.write("---")
+            if st.button("🚨 إلغاء وحذف الفاتورة بالكامل (وإرجاع كل بضاعتها للمخزن)", type="primary"):
+                for _, r_del in ir.iterrows():
+                    if r_del['المنتج'] in df[name_col].values:
+                        idx = df[df[name_col] == r_del['المنتج']].index[0]
+                        df.at[idx, qty_col] += int(r_del['الكمية'])
+save_inventory(update_totals(df))
+                    save_sales(sdf[sdf['رقم_الفاتورة'] != sel_inv])
+                    st.success(f"تم إلغاء الفاتورة #{sel_inv} وإرجاع جميع الأصناف للمخزون!"); st.rerun()
+        with tt:
+            tp = sdf.groupby('المنتج').agg(القطع=('الكمية', 'sum'), الدخل=('المجموع', 'sum'), الربح=('الربح', 'sum')).reset_index().sort_values(by='القطع', ascending=False)
+            st.bar_chart(tp.set_index('المنتج')['القطع'].head(10))
+            st.dataframe(tp, use_container_width=True)
+    else:
+        st.info("لا توجد مبيعات مسجلة بعد.")
