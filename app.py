@@ -26,10 +26,9 @@ if st.session_state.role is None:
 
 @st.cache_resource
 def get_sheets():
-    scopes = ["https://googleapis.com", "https://googleapis.com"]
     import json
-    creds = Credentials.from_service_account_info(json.loads(st.secrets["gcp_json"]), scopes=scopes)
-    client = gspread.authorize(creds)
+    info = json.loads(st.secrets["gcp_json"])
+    client = gspread.service_account_from_dict(info)
     workbook = client.open("Store_Database")
     return workbook.worksheet("Inventory"), workbook.worksheet("Sales")
 
